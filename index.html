@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>心弦 · 音乐可视化放松钢琴</title>
+<style>
+:root{--fg:#e9f0ff;--mut:#8fa0c0}
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;overflow:hidden;background:#05070f;color:var(--fg);font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif;user-select:none;-webkit-user-select:none}
+canvas{position:fixed;inset:0;width:100%;height:100%;display:block}
+#ui{position:fixed;top:0;left:0;right:0;display:flex;justify-content:space-between;align-items:center;padding:14px 18px;gap:10px;flex-wrap:wrap;z-index:3}
+.brand{font-weight:700;letter-spacing:2px;opacity:.9}.brand small{font-weight:400;color:var(--mut);margin-left:8px;letter-spacing:0}
+.ctl{display:flex;gap:8px;flex-wrap:wrap}
+button,select{background:rgba(255,255,255,.07);color:var(--fg);border:1px solid rgba(255,255,255,.14);border-radius:10px;padding:7px 12px;font-size:13px;cursor:pointer;font-family:inherit}
+button.on{background:rgba(140,200,255,.22);border-color:rgba(140,200,255,.5)}
+select option{background:#111827}
+#keys{position:fixed;left:0;right:0;bottom:0;height:22vh;min-height:120px;z-index:2;display:flex;touch-action:none}
+.k{position:relative;flex:1;border-right:1px solid rgba(255,255,255,.06);background:linear-gradient(#0d1324,#141c33);display:flex;align-items:flex-end;justify-content:center;padding-bottom:10px;font-size:11px;color:rgba(255,255,255,.35);transition:background .25s}
+.k.b{background:linear-gradient(#090d19,#0e1427)}
+.k.act{background:linear-gradient(rgba(255,255,255,.05),var(--c))}
+#breath{position:fixed;left:50%;top:44%;transform:translate(-50%,-50%);z-index:1;pointer-events:none;text-align:center;display:none}
+#breath .ring{width:200px;height:200px;border-radius:50%;border:2px solid rgba(160,210,255,.5);box-shadow:0 0 60px rgba(120,190,255,.25) inset,0 0 40px rgba(120,190,255,.2);margin:0 auto 14px;transition:transform 5s ease-in-out}
+#breath .t{font-size:18px;letter-spacing:4px;color:rgba(220,235,255,.85)}
+#intro{position:fixed;inset:0;z-index:5;display:flex;align-items:center;justify-content:center;background:radial-gradient(ellipse at center,rgba(20,30,60,.85),rgba(3,5,12,.96))}
+.card{max-width:520px;margin:20px;padding:30px;border-radius:20px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.1);text-align:center}
+.card h1{font-size:30px;letter-spacing:6px;margin-bottom:8px}.card p{color:var(--mut);line-height:1.8;font-size:14px;margin:6px 0}
+.scale{display:flex;gap:6px;justify-content:center;margin:14px 0 18px;flex-wrap:wrap}
+.scale button{width:36px;padding:7px 0}
+.big{font-size:16px;padding:12px 34px;background:rgba(140,200,255,.25);border-color:rgba(140,200,255,.6)}
+#toast{position:fixed;left:50%;top:70px;transform:translateX(-50%);z-index:4;color:var(--mut);font-size:13px;opacity:0;transition:opacity .6s}
+</style>
+</head>
+<body>
+<canvas id="cv"></canvas>
+<div id="ui">
+  <div class="brand">心弦<small>音乐可视化放松钢琴</small></div>
+  <div class="ctl">
+    <select id="scale" title="音阶">
+      <option value="penta">五声音阶（怎么弹都好听）</option>
+      <option value="major">大调</option>
+      <option value="chrom">全部半音</option>
+    </select>
+    <button id="bAuto">自动演奏</button>
+    <button id="bBreath">呼吸引导</button>
+    <button id="bDone">结束并评分</button>
+  </div>
+</div>
+<div id="breath"><div class="ring" id="ring"></div><div class="t" id="bt">吸气</div></div>
+<div id="keys"></div>
+<div id="toast"></div>
+<div id="intro"><div class="card" id="card">
+  <h1>心 弦</h1>
+  <p>用键盘 <b>A S D F G H J K L ;</b>（上排 <b>Q–P</b>）、鼠标、触屏或 MIDI 键盘弹奏。<br>音符会化成光，越慢越柔和。</p>
+  <p>开始前，你现在有多紧张？（1 很放松 · 10 很紧张）</p>
+  <div class="scale" id="pre"></div>
+  <button class="big" id="go">开始</button>
+</div></div>
+<script>
+// ---------- audio ----------
+let ac, master, verb, dry;
+function initAudio(){
+  ac = new (window.AudioContext||window.webkitAudioContext)();
+  master = ac.createGain(); master.gain.value = .7;
+  const comp = ac.createDynamicsCompressor(); comp.threshold.value=-18; comp.ratio.value=3;
+  master.connect(comp).connect(ac.destination);
+  // simple convolution reverb from generated impulse
+  verb = ac.createConvolver();
+  const len = ac.sampleRate*3.2, ir = ac.createBuffer(2,len,ac.sampleRate);
+  for(let c=0;c<2;c++){const d=ir.getChannelData(c);for(let i=0;i<len;i++)d[i]=(Math.random()*2-1)*Math.pow(1-i/len,2.6);}
+  verb.buffer = ir;
+  const wet = ac.createGain(); wet.gain.value=.55; verb.connect(wet).connect(master);
+  dry = ac.createGain(); dry.gain.value=.6; dry.connect(master);
+  // soft pad drone
+  [48,55,60].forEach((m,i)=>{const o=ac.createOscillator(),g=ac.createGain();o.type='sine';o.frequency.value=mf(m);g.gain.value=.018-.004*i;o.connect(g);g.connect(verb);o.start();});
+}
+const mf = m => 440*Math.pow(2,(m-69)/12);
+function playNote(m, vel=.8){
+  if(!ac) return; const t=ac.currentTime, f=mf(m);
+  const g=ac.createGain(); g.gain.setValueAtTime(0,t); g.gain.linearRampToValueAtTime(.32*vel,t+.008); g.gain.exponentialRampToValueAtTime(.12*vel,t+.4); g.gain.exponentialRampToValueAtTime(.0008,t+3.8);
+  const lp=ac.createBiquadFilter(); lp.type='lowpass'; lp.frequency.setValueAtTime(Math.min(9000,f*8),t); lp.frequency.exponentialRampToValueAtTime(Math.max(400,f*1.5),t+2.5);
+  [[1,'triangle',1],[2,'sine',.35],[3,'sine',.12],[1.003,'sine',.4]].forEach(([r,type,a])=>{const o=ac.createOscillator(),og=ac.createGain();o.type=type;o.frequency.value=f*r;og.gain.value=a;o.connect(og).connect(lp);o.start(t);o.stop(t+4);});
+  lp.connect(g); g.connect(dry); g.connect(verb);
+}
+// ---------- notes / keys ----------
+const SCALES={penta:[0,2,4,7,9],major:[0,2,4,5,7,9,11],chrom:[0,1,2,3,4,5,6,7,8,9,10,11]};
+const KEYS='asdfghjkl;'.split(''), TOP='qwertyuiop'.split('');
+let scale='penta', notes=[];
+function buildNotes(){
+  const s=SCALES[scale]; notes=[]; let oct=0;
+  while(notes.length<20){for(const i of s){if(notes.length<20)notes.push(57+oct*12+i);}oct++;}
+  const box=document.getElementById('keys'); box.innerHTML='';
+  const n = innerWidth<700 ? 10 : 20;
+  for(let i=0;i<n;i++){const d=document.createElement('div');d.className='k'+([1,3,6,8,10].includes(notes[i]%12)?' b':'');d.dataset.i=i;d.textContent=(i<10?KEYS[i]:TOP[i-10]).toUpperCase();d.style.setProperty('--c',hue(notes[i],.55));box.appendChild(d);}
+}
+function hue(m,a=1){const h=(200+((m-57)*11))%360;return `hsla(${h},80%,65%,${a})`;}
+// ---------- visuals ----------
+const cv=document.getElementById('cv'),cx=cv.getContext('2d');let W,H,DPR;
+function rs(){DPR=Math.min(2,devicePixelRatio||1);W=cv.width=innerWidth*DPR;H=cv.height=innerHeight*DPR;buildNotes();}
+addEventListener('resize',rs);
+let ribbons=[],sparks=[],stars=[],calm=0,lastHits=[];
+for(let i=0;i<160;i++)stars.push({x:Math.random(),y:Math.random(),r:Math.random()*1.4+.3,p:Math.random()*6});
+function hit(i,vel=.8){
+  const m=notes[i]; if(m==null) return; playNote(m,vel);
+  const keys=document.querySelectorAll('.k'), n=keys.length, kx=((i%n)+.5)/n*W;
+  ribbons.push({x:kx,y:H*.78,vy:-(.6+vel*.7)*DPR,w:(W/n)*.55,h:0,c:m,life:1});
+  for(let j=0;j<26;j++){const a=Math.random()*Math.PI*2,s=(Math.random()*2.2+.4)*DPR;sparks.push({x:kx,y:H*.78,vx:Math.cos(a)*s,vy:Math.sin(a)*s-1.5*DPR,c:m,life:1});}
+  const el=keys[i%n]; if(el){el.classList.add('act');setTimeout(()=>el.classList.remove('act'),280);}
+  const now=performance.now(); lastHits.push(now); lastHits=lastHits.filter(t=>now-t<6000);
+}
+function frame(){
+  // calm: fewer notes per 6s -> calmer palette
+  const rate=lastHits.filter(t=>performance.now()-t<6000).length; calm+=((rate<8?1:0)-calm)*.01;
+  const g=cx.createLinearGradient(0,0,0,H);
+  g.addColorStop(0,`hsl(${230-calm*20},55%,${6+calm*3}%)`); g.addColorStop(1,`hsl(${260-calm*60},45%,${3+calm*4}%)`);
+  cx.fillStyle=g; cx.globalAlpha=.35; cx.fillRect(0,0,W,H); cx.globalAlpha=1;
+  const t=performance.now()/1000;
+  for(const s of stars){cx.fillStyle=`rgba(200,220,255,${.25+.25*Math.sin(t+s.p)})`;cx.beginPath();cx.arc(s.x*W,s.y*H*.8,s.r*DPR,0,7);cx.fill();}
+  cx.globalCompositeOperation='lighter';
+  for(const r of ribbons){r.y+=r.vy;r.h=Math.min(r.h+3*DPR,H*.35);r.life-=.0035;
+    const gr=cx.createLinearGradient(0,r.y,0,r.y+r.h);gr.addColorStop(0,hue(r.c,.9*r.life));gr.addColorStop(1,hue(r.c,0));
+    cx.fillStyle=gr;cx.shadowBlur=30*DPR;cx.shadowColor=hue(r.c,.8);
+    const x=r.x+Math.sin(t*1.3+r.c)*8*DPR; cx.beginPath();cx.roundRect?cx.roundRect(x-r.w/2,r.y,r.w,r.h,r.w/2):cx.rect(x-r.w/2,r.y,r.w,r.h);cx.fill();}
+  cx.shadowBlur=0;
+  for(const p of sparks){p.x+=p.vx;p.y+=p.vy;p.vy+=.02*DPR;p.vx*=.99;p.life-=.012;cx.fillStyle=hue(p.c,p.life*.9);cx.beginPath();cx.arc(p.x,p.y,2.2*DPR*p.life+.5,0,7);cx.fill();}
+  cx.globalCompositeOperation='source-over';
+  ribbons=ribbons.filter(r=>r.life>0&&r.y+r.h>0); sparks=sparks.filter(p=>p.life>0);
+  requestAnimationFrame(frame);
+}
+// ---------- input ----------
+const down=new Set();
+addEventListener('keydown',e=>{if(e.repeat)return;const k=e.key.toLowerCase();let i=KEYS.indexOf(k);if(i<0){i=TOP.indexOf(k);if(i>=0)i+=10;}if(i>=0&&!down.has(k)){down.add(k);hit(i);}});
+addEventListener('keyup',e=>down.delete(e.key.toLowerCase()));
+document.getElementById('keys').addEventListener('pointerdown',e=>{const el=e.target.closest('.k');if(el)hit(+el.dataset.i,.7);});
+document.getElementById('keys').addEventListener('pointerover',e=>{if(e.buttons&&e.target.closest('.k'))hit(+e.target.closest('.k').dataset.i,.5);});
+if(navigator.requestMIDIAccess)navigator.requestMIDIAccess().then(a=>{for(const inp of a.inputs.values())inp.onmidimessage=ev=>{const[s,n,v]=ev.data;if((s&0xf0)===0x90&&v>0){playNote(n,v/127);const i=notes.indexOf(n);hit(i>=0?i:Math.abs(n-57)%notes.length,v/127);}};}).catch(()=>{});
+document.getElementById('scale').onchange=e=>{scale=e.target.value;buildNotes();};
+// auto-play: slow generative melody (~60 bpm, iso principle: starts a bit faster, slows down)
+let autoT=null,autoStep=0;
+document.getElementById('bAuto').onclick=e=>{e.target.classList.toggle('on');if(autoT){clearTimeout(autoT);autoT=null;return;}autoStep=0;(function loop(){const i=Math.floor(Math.abs(Math.sin(autoStep*1.7)+Math.sin(autoStep*.37))*5)%10+ (autoStep%8<4?0:3);hit(Math.min(i,notes.length-1),.55);autoStep++;const ms=Math.min(1400,600+autoStep*12);autoT=setTimeout(loop,ms);})();};
+// breathing guide 6 breaths/min (5s in, 5s out)
+let bT=null;
+document.getElementById('bBreath').onclick=e=>{e.target.classList.toggle('on');const b=document.getElementById('breath');if(bT){clearInterval(bT);bT=null;b.style.display='none';return;}b.style.display='block';let inh=true;const ring=document.getElementById('ring'),bt=document.getElementById('bt');const step=()=>{ring.style.transform=inh?'scale(1.35)':'scale(.8)';bt.textContent=inh?'吸 气':'呼 气';if(inh)playNote(57,.25);inh=!inh;};step();bT=setInterval(step,5000);};
+// pre/post rating (saved locally for experiments)
+let pre=null,start=0;
+const mk=(box,cb)=>{for(let i=1;i<=10;i++){const b=document.createElement('button');b.textContent=i;b.onclick=()=>{[...box.children].forEach(c=>c.classList.remove('on'));b.classList.add('on');cb(i);};box.appendChild(b);}};
+mk(document.getElementById('pre'),v=>pre=v);
+document.getElementById('go').onclick=()=>{initAudio();document.getElementById('intro').style.display='none';start=Date.now();toast('慢慢弹，或者打开「呼吸引导」，跟着光呼吸');};
+document.getElementById('bDone').onclick=()=>{const intro=document.getElementById('intro'),card=document.getElementById('card');intro.style.display='flex';
+  card.innerHTML='<h1>现 在</h1><p>现在有多紧张？（1 很放松 · 10 很紧张）</p><div class="scale" id="post"></div><p id="res"></p><button class="big" id="again">继续弹</button>';
+  mk(document.getElementById('post'),v=>{const mins=((Date.now()-start)/60000).toFixed(1);const rec={time:new Date().toISOString(),pre,post:v,minutes:+mins,scale};const all=JSON.parse(localStorage.getItem('xinxian')||'[]');all.push(rec);localStorage.setItem('xinxian',JSON.stringify(all));
+    document.getElementById('res').innerHTML=pre?`弹了 ${mins} 分钟，紧张度 ${pre} → ${v}（${v<pre?'下降 '+(pre-v):v>pre?'上升 '+(v-pre):'没变'}）。已在本机记录第 ${all.length} 次。`:'已记录。';});
+  document.getElementById('again').onclick=()=>{intro.style.display='none';};};
+function toast(s){const t=document.getElementById('toast');t.textContent=s;t.style.opacity=1;setTimeout(()=>t.style.opacity=0,4000);}
+rs();frame();
+</script>
+</body>
+</html>
